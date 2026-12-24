@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin</title><link rel="stylesheet" href="/style.css">
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script></head>
+<body>
+<header><img src="/logo.png" alt=""><h1 data-t="title"></h1><button id="toggle">العربية / English</button></header>
+<main>
+<section class="card"><h2 data-t="excel"></h2>
+  <input type="file" id="file" accept=".xlsx,.xls,.csv">
+  <label><input type="checkbox" id="append"> <span data-t="append"></span></label></section>
+<section class="card"><h2 data-t="record"></h2>
+  <form id="record">
+    <input name="name" data-p="name" required><input name="team" data-p="team">
+    <input name="project" data-p="project" required><input name="type" data-p="type">
+    <input name="collection" data-p="collection" type="number" min="0" step="any" required>
+    <input name="target" data-p="target" type="number" min="0.01" step="any" required>
+    <button data-t="save"></button><button type="reset" data-t="cancel"></button>
+  </form></section>
+<section class="card"><h2 data-t="language"></h2>
+  <form id="settings">
+    <select name="lang"><option value="ar">العربية</option><option value="en">English</option></select>
+    <label><input type="checkbox" name="autoSwitch"> <span data-t="auto"></span></label>
+    <input name="seconds" type="number" min="10" required> <span data-t="seconds"></span>
+    <button data-t="save"></button>
+  </form></section>
+<section class="card scroll"><table id="table"></table></section>
+</main>
+<script>
+const KEYS = ['name','team','project','type','collection','target'];
+const T = {
+  ar: { name:'اسم المحصل', team:'الفريق', project:'المشروع', type:'النوع (ضريبة، قرض...)', collection:'التحصيل', target:'التارجت',
+        title:'لوحة الإدارة', excel:'رفع ملف Excel', append:'إضافة إلى البيانات الحالية', record:'إضافة أو تعديل', save:'حفظ',
+        cancel:'إلغاء', language:'لغة شاشة العرض', auto:'تبديل تلقائي كل', seconds:'ثانية', edit:'تعديل', del:'حذف',
+        sure:'هل أنت متأكد؟', done:'تم الحفظ', fail:'فشلت العملية', bad:'راجع الصف' },
+  en: { name:'Collector', team:'Team', project:'Project', type:'Type (tax, loan...)', collection:'Collected', target:'Target',
+        title:'Admin panel', excel:'Upload Excel', append:'Add to existing data', record:'Add or edit', save:'Save',
+        cancel:'Cancel', language:'Dashboard language', auto:'Switch automatically every', seconds:'seconds', edit:'Edit', del:'Delete',
+        sure:'Are you sure?', done:'Saved', fail:'Request failed', bad:'Check row' },
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+let lang = 'ar', records = [], editing = null;
+
+function render() {
+  const t = T[lang];
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.querySelectorAll('[data-t]').forEach(el => el.textContent = t[el.dataset.t]);
+  document.querySelectorAll('[data-p]').forEach(el => el.placeholder = t[el.dataset.p]);
+  $('table').innerHTML = `<tr>${KEYS.map(k => `<th>${t[k]}</th>`).join('')}<th></th></tr>` +
+    records.map(r => `<tr>${KEYS.map(k => `<td>${esc(r[k])}</td>`).join('')}
+      <td><button data-edit="${r.id}">${t.edit}</button> <button data-del="${r.id}">${t.del}</button></td></tr>`).join('');
+}
+async function load(withSettings) {
+  const db = await (await fetch('/api/data', { cache: 'no-store' })).json();
+  records = db.records;
+  if (withSettings) {
+    const f = $('settings').elements;
+    f.lang.value = db.settings.lang; f.autoSwitch.checked = db.settings.autoSwitch; f.seconds.value = db.settings.seconds;
+  }
+  render();
+}
+async function send(method, url, body) {
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) {
+    const info = await res.json().catch(() => ({}));
+    alert(info.row ? `${T[lang].bad} ${info.row}` : T[lang].fail);
+    return false;
+  }
+  await load();
+  return true;
+}
+$('toggle').onclick = () => { lang = lang === 'ar' ? 'en' : 'ar'; render(); };
+$('record').onsubmit = async e => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(e.target));
+  const ok = await send(editing ? 'PUT' : 'POST', '/api/records' + (editing ? '/' + editing : ''), body);
+  if (ok) e.target.reset();
+};
+$('record').onreset = () => editing = null;
+$('settings').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target.elements;
+  if (await send('PUT', '/api/settings', { lang: f.lang.value, autoSwitch: f.autoSwitch.checked, seconds: f.seconds.value }))
+    alert(T[lang].done);
+};
+$('table').onclick = e => {
+  const { edit, del } = e.target.dataset;
+  if (del && confirm(T[lang].sure)) send('DELETE', '/api/records/' + del);
+  if (edit) {
+    editing = edit;
+    const rec = records.find(r => r.id === edit);
+    KEYS.forEach(k => $('record').elements[k].value = rec[k]);
+    $('record').scrollIntoView();
+  }
+};
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file || !confirm(T[lang].sure)) return (e.target.value = '');
+  const book = XLSX.read(await file.arrayBuffer());
+  const sheet = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { defval: '' });
+  const rows = sheet.map(raw => {
+    const row = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k.trim().toLowerCase(), v]));
+    const names = { name:['اسم المحصل','collector','name'], team:['الفريق','team'], project:['المشروع','project'],
+      type:['النوع','type'], collection:['التحصيل','collected','collection'], target:['التارجت','target'] };
+    return Object.fromEntries(KEYS.map(k => [k, row[names[k].find(n => n in row)]]));
+  });
+  if (await send('POST', '/api/import', { rows, append: $('append').checked })) alert(T[lang].done);
+  e.target.value = '';
+};
+load(true);
+</script></body></html>

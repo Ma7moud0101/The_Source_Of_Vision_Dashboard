@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KPI Dashboard</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><img src="/logo.png" alt=""><h1>Vision Source</h1><span id="status"></span></header>
+<main id="app"></main>
+<script>
+const T = {
+  ar: { teams:'أفضل الفرق', people:'أفضل الأفراد (بدون فريق)', collected:'إجمالي التحصيل', target:'إجمالي المستهدف',
+        rate:'نسبة التحقيق', members:'أعضاء', none:'لا توجد بيانات', updated:'آخر تحديث', offline:'تعذر التحديث' },
+  en: { teams:'Top teams', people:'Top individuals (no team)', collected:'Total collected', target:'Total target',
+        rate:'Achievement', members:'members', none:'No data yet', updated:'Last updated', offline:'Update failed' },
+};
+let db, lang, project = -1, switcher, updatedAt, failed = false;
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const pct = x => x.collection / x.target * 100;
+const fmt = n => n.toLocaleString('en-US');
+const sum = (list, key) => list.reduce((total, r) => total + r[key], 0);
+
+function ranking(title, list, t) {
+  const rows = [...list].sort((a, b) => pct(b) - pct(a)).slice(0, 5).map((x, i) => `
+    <div class="row"><b>${i + 1}</b>
+      <div>${esc(x.name)}<small>${x.count ? x.count + ' ' + t.members + ', ' : ''}${fmt(x.collection)} / ${fmt(x.target)}</small>
+      <div class="bar"><i style="width:${Math.min(pct(x), 100)}%"></i></div></div>
+      <span class="pct">${pct(x).toFixed(1)}%</span></div>`).join('');
+  return `<section class="card"><h2>${title}</h2>${rows || t.none}</section>`;
+}
+
+function render() {
+  const t = T[lang];
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  status.textContent = failed ? t.offline : `${t.updated}: ${updatedAt.toLocaleTimeString(lang)}`;
+  const projects = [...new Set(db.records.map(r => r.project))];
+  if (!projects.length) return (app.textContent = t.none);
+  const name = projects[project % projects.length];
+  const list = db.records.filter(r => r.project === name);
+  const teams = {};
+  for (const r of list.filter(r => r.team)) {
+    const team = teams[r.team] ??= { name: r.team, collection: 0, target: 0, count: 0 };
+    team.collection += r.collection; team.target += r.target; team.count++;
+  }
+  const total = { collection: sum(list, 'collection'), target: sum(list, 'target') };
+  const cards = [[t.collected, fmt(total.collection)], [t.target, fmt(total.target)], [t.rate, pct(total).toFixed(1) + '%']];
+  app.innerHTML = `<h2>${esc(name)}</h2>
+    <div class="grid">${cards.map(([k, v]) => `<div class="card">${k}<strong class="big">${v}</strong></div>`).join('')}</div>
+    <div class="two">${ranking(t.teams, Object.values(teams), t)}${ranking(t.people, list.filter(r => !r.team), t)}</div>`;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/data', { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    const next = await res.json();
+    const changed = JSON.stringify(next.settings) !== JSON.stringify(db?.settings);
+    db = next; updatedAt = new Date(); failed = false; project++;
+    if (changed) {            // restart the language timer only when settings change
+      lang = db.settings.lang;
+      clearInterval(switcher);
+      if (db.settings.autoSwitch)
+        switcher = setInterval(() => { lang = lang === 'ar' ? 'en' : 'ar'; render(); }, db.settings.seconds * 1000);
+    }
+    render();
+  } catch {
+    failed = true;            // keep showing the last good data
+    if (db) render();
+  } finally {
+    setTimeout(refresh, db ? 120000 : 10000);
+  }
+}
+const app = document.getElementById('app'), status = document.getElementById('status');
+refresh();
+</script></body></html>
